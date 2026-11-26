@@ -30,6 +30,9 @@ alerts:
     temp_max: 45              # °C
     humidity_min: 20          # %RH
     humidity_max: 90          # %RH
+  zigbee_silence: 300         # s without ANY Zigbee device report -> immediate mail
+                              # (hung coordinator; z2m and bridge/state stay "online").
+                              # Normal traffic is ~20 reports/min. 0 = off.
   max_mails_per_day: 6        # backstop cap on immediate (critical/service) mails/day
                              # (the daily report is exempt).
   # Project wiki page with per-alarm remediation hints; linked as a footer in

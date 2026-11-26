@@ -42,7 +42,7 @@ import devices
 import sensors as sensors_mod
 from alerts import Alerter, make_issue
 
-__version__ = "3.4.0"
+__version__ = "3.5.0"
 
 DAY_MINUTES = 24 * 60
 
@@ -130,6 +130,10 @@ class Manager:
         self._reminded_mode = None
         self._mode_since = None
         self.base = self.mqtt_cfg.get('base_topic')
+        # Zigbee liveness: when any device last sent a live (non-retained) report
+        # on <base>/<device>. A silent network while z2m runs (bridge 'online')
+        # means a hung coordinator (2026-11-26) -- see _zigbee_silence_issue.
+        self.zigbee_last_msg = None
         self.monitor_topic = 'thermostat_monitor'
 
         self.alerter = Alerter(self.alerts_cfg)
@@ -394,6 +398,10 @@ class Manager:
         if self.fan_cfg.get('enabled'):
             for t in self.fan_status_topics:
                 client.subscribe(t)
+        if self._zigbee_silence_secs():
+            # every device's state topic, for the liveness check (one level, so
+            # bridge/* and <device>/availability stay out)
+            client.subscribe(f"{self.base}/+")
         log.info("Subscribed to %d thermostats + %d sensors + heat pump",
                  len(self.thermo_topic), len(self.sensor_topic))
         # Re-assert the remote thermostat type on every (re)connect. Idempotent.
@@ -417,6 +425,8 @@ class Manager:
     def on_message(self, client, userdata, msg):
         t = msg.topic
         payload = msg.payload.decode('utf-8', errors='ignore')
+        if not getattr(msg, 'retain', False) and self._is_zigbee_device_topic(t):
+            self.zigbee_last_msg = time.time()
 
         if t == self.monitor_topic:
             cmd = payload.strip().lower()
@@ -742,6 +752,42 @@ class Manager:
             **extreme,
         }
 
+    def _zigbee_silence_secs(self):
+        """Seconds without any Zigbee device report before the network counts as
+        silent (`alerts.zigbee_silence`, default 300; 0 switches the check off)."""
+        return int(self.alerts_cfg.get('zigbee_silence', 300) or 0)
+
+    def _is_zigbee_device_topic(self, topic):
+        """<base>/<device> exactly: a device's state report, not bridge/... or
+        <device>/availability|set|get."""
+        if not self.base or not topic.startswith(self.base + '/'):
+            return False
+        rest = topic[len(self.base) + 1:]
+        return bool(rest) and '/' not in rest and rest != 'bridge'
+
+    def _zigbee_silence_issue(self, now_ts):
+        """Critical issue when no Zigbee device has reported for `zigbee_silence`
+        seconds. The house sends ~20 reports a minute, so minutes of silence
+        mean the coordinator hangs (z2m keeps running and bridge/state stays
+        'online', so nothing else notices) -- or this service lost MQTT. Counted
+        from service start until the first report."""
+        limit = self._zigbee_silence_secs()
+        if not limit:
+            return None
+        last = self.zigbee_last_msg or self.start_ts
+        quiet = now_ts - last
+        if quiet <= limit:
+            return None
+        since = time.strftime('%H:%M', time.localtime(last))
+        what = ("no device report since this service started at" if
+                self.zigbee_last_msg is None else "last device report at")
+        return make_issue(
+            "zigbee:silent", 'zigbee_silent', "Zigbee network",
+            f"no Zigbee device has reported for {int(quiet // 60)} min ({what} {since}). "
+            f"Usually a hung coordinator while zigbee2mqtt keeps running: "
+            f"`sudo systemctl restart zigbee2mqtt` on job6.",
+            severity='critical')
+
     def collect_issues(self, mode, now_ts, now_lt, hp):
         """Gather all issues without sending mail or driving devices.
 
@@ -843,6 +889,11 @@ class Manager:
                     now_ts, sensor_limits['stale_temp_secs'])
                 if st:
                     issues.append(st)
+
+        # Zigbee network silent (hung coordinator) -> immediate mail
+        zb_issue = self._zigbee_silence_issue(now_ts)
+        if zb_issue:
+            issues.append(zb_issue)
 
         # heat-pump remote sensor feed freshness (dew-point safety -> alert)
         rf_issue = self._remote_feed_issue(now_ts)

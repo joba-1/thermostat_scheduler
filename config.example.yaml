@@ -36,6 +36,10 @@ alerts:
     temp_max: 45               # °C; a reading above this mails immediately
     humidity_min: 20           # %RH
     humidity_max: 90           # %RH
+  zigbee_silence: 300          # s without ANY Zigbee device report -> immediate mail
+                              # (a hung coordinator while z2m and bridge/state stay
+                              # "online"). Needs a network that reports every few
+                              # minutes; 0 switches the check off.
   max_mails_per_day: 6         # backstop cap on immediate (critical/service) mails/day
                               # (daily report exempt). Overflow waits for the report.
   # wiki_url: http://trac/wiki/ThermostatScheduler#Alarms  # per-alarm remediation
