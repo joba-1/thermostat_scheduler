@@ -42,7 +42,7 @@ import devices
 import sensors as sensors_mod
 from alerts import Alerter, make_issue
 
-__version__ = "3.5.0"
+__version__ = "3.5.1"
 
 DAY_MINUTES = 24 * 60
 
@@ -1203,7 +1203,9 @@ class Manager:
         reopens `room_hysteresis` further out. Heating uses the room's scheduled
         setpoint, cooling the cool target. Also closed while a window of the
         room is open. Stays open for a fan without a `room`, or while the room's
-        temperature or target is unknown — the fan then follows the circulation."""
+        temperature or target is unknown — the fan then follows the circulation.
+        A room set by hand (manual override) is held to the valve's own setpoint
+        when heating: that is the target someone chose (Julians, 2026-11-26)."""
         key = self._fan_key(fan)
         room = fan.get('room')
         item = self.thermostats.get(room) if room else None
@@ -1213,6 +1215,9 @@ class Manager:
             self._fan_gate[key] = False
             return False
         target = current_setpoint(item, now_lt, direction, self.season_cfg)
+        manual = self._manual_setpoint(room) if direction == 'heating' else None
+        if manual is not None:
+            target = manual
         st = self._room_temp_state(room)
         temp = st.get('temperature') if isinstance(st, dict) else None
         if target is None or temp is None:
@@ -1228,11 +1233,29 @@ class Manager:
         need = (target - temp) if direction == 'heating' else (temp - target)
         gate = need > margin + (0 if was_open else hyst)
         if gate != was_open:
-            log.info("fan-control: %s room %s %.1f °C vs target %.1f (%s) -> %s",
-                     key, room, temp, target, direction,
+            log.info("fan-control: %s room %s %.1f °C vs %starget %.1f (%s) -> %s",
+                     key, room, temp, "manual " if manual is not None else "",
+                     target, direction,
                      "needed" if gate else "close enough")
         self._fan_gate[key] = gate
         return gate
+
+    def _manual_setpoint(self, room):
+        """The setpoint a valve was set to by hand, or None: only while the room
+        is in manual override and the valve is not switched off."""
+        item = self.thermostats.get(room) or {}
+        reported = self.last_state.get(room)
+        if not isinstance(reported, dict) or str(reported.get('system_mode')).lower() == 'off':
+            return None
+        type_cfg = self.thermostat_types.get(item.get('type'), {})
+        if not cooling.is_manual_override(type_cfg, reported):
+            return None
+        for field in ('occupied_heating_setpoint', 'current_heating_setpoint'):
+            try:
+                return float(reported[field])
+            except (KeyError, TypeError, ValueError):
+                continue
+        return None
 
     def _fan_serves(self, fan, direction):
         """Whether this fan runs in this direction. Each fan has two roles:

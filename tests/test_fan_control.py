@@ -409,3 +409,43 @@ def test_room_fan_chart_scales_each_fan_on_its_own():
     assert spec['scale'] == {'fan_control_1_fan_1_speed': 1.0,
                              'nz2_julians_lufter': 100.0}
     assert set(spec['entities']) == set(spec['scale'])
+
+
+def make_manual_mgr():
+    mgr = make_day_night_mgr(preset='high')
+    mgr.thermostats['Julians']['type'] = 'TRVZB'
+    mgr.thermostat_types = {'TRVZB': {
+        'schedule_mode': {'system_mode': 'auto'},
+        'manual_marker': {'field': 'system_mode', 'equals': 'heat'},
+        'cooling_open': {'system_mode': 'heat', 'occupied_heating_setpoint': 34}}}
+    return mgr
+
+
+def test_manual_setpoint_is_the_fan_target_when_heating():
+    """Julians 2026-11-26: set by hand to 24.5; at 21.9 the schedule's 22.5 would
+    stop the fan, the valve's own 24.5 keeps it running."""
+    mgr = make_manual_mgr()
+    fan, lt = mgr.fans[0], time_lt(12)
+    mgr.last_state['Julians'] = {'system_mode': 'heat', 'occupied_heating_setpoint': 24.5,
+                                 'local_temperature': 21.9}
+    assert mgr._manual_setpoint('Julians') == 24.5
+    assert mgr._fan_room_gate(fan, 'heating', lt)
+    # on schedule again: the schedule's 22.5 applies, 21.9 is close enough
+    mgr._fan_gate.clear()
+    mgr.last_state['Julians'] = {'system_mode': 'auto', 'occupied_heating_setpoint': 22.5,
+                                 'local_temperature': 21.9}
+    assert mgr._manual_setpoint('Julians') is None
+    assert not mgr._fan_room_gate(fan, 'heating', lt)
+
+
+def test_manual_setpoint_ignored_when_off_or_cooling():
+    mgr = make_manual_mgr()
+    mgr.last_state['Julians'] = {'system_mode': 'off', 'occupied_heating_setpoint': 24.5,
+                                 'local_temperature': 21.9}
+    assert mgr._manual_setpoint('Julians') is None
+    mgr.last_state['Julians'] = {'system_mode': 'heat', 'occupied_heating_setpoint': 24.5,
+                                 'local_temperature': 21.9}
+    # cooling uses the cool target, never a manual heating setpoint
+    mgr.season_cfg = {'cool_target': 21}
+    mgr._fan_gate.clear()
+    assert mgr._fan_room_gate(mgr.fans[0], 'cooling', time_lt(12)) is False
