@@ -338,3 +338,74 @@ def test_stale_open_window_does_not_stop_the_fan_after_a_restart():
     assert mgr._room_window_open('Schlafzimmer')
     mgr.sensor_seen['SZ Fenster'] = None          # no report yet: trusted from service start
     assert mgr._room_window_open('Schlafzimmer')
+
+
+# --- fan-remote day/night levels (3.4.0) ---------------------------------------
+
+JULIANS = {'day_hour': '06:00', 'day_temperature': 22.5,
+           'night_hour': '23:00', 'night_temperature': 20.5}
+JB_TOPIC = 'fan-control/fan-control-1/1/'
+
+
+def make_day_night_mgr(**fan):
+    cfg = {k: (dict(v) if isinstance(v, dict) else v) for k, v in CFG.items()}
+    cfg['thermostats'] = {'Julians': dict(JULIANS)}
+    f = {'type': 'fan_remote', 'name': 'Julians Lüfter', 'device': 'fan-control-1',
+         'channel': 1, 'room': 'Julians', 'heating': True, 'cooling': False}
+    f.update(fan)
+    cfg['fan_control'] = dict(cfg['fan_control'], off_delay=0, fans=[f])
+    cfg['device_state_file'] = tempfile.mkdtemp() + '/devices.json'
+    return tm.Manager(cfg)
+
+
+def at(hour, minute=0):
+    """Epoch for a local wall-clock time on a fixed day."""
+    import time
+    return time.mktime((2026, 11, 26, hour, minute, 0, 0, 0, -1))
+
+
+def test_fan_remote_preset_follows_the_room_day_night_schedule():
+    mgr = make_day_night_mgr(preset='high', night_preset='medium')
+    c = FakeClient()
+    t = at(22, 50)
+    mgr._apply_fan_control(c, hp('heating'), now=t)
+    mgr._apply_fan_control(c, hp('heating'), now=t + 31)   # past on_debounce
+    assert c.pub[-1] == (JB_TOPIC + 'preset/set', 'high')
+    c.pub.clear()
+    mgr._apply_fan_control(c, hp('heating'), now=t + 120)  # still day: no repeat
+    assert c.pub == []
+    mgr._apply_fan_control(c, hp('heating'), now=at(23, 0))
+    assert c.pub == [(JB_TOPIC + 'preset/set', 'medium')]
+    c.pub.clear()
+    mgr._apply_fan_control(c, hp('heating'), now=at(23, 30))
+    assert c.pub == []
+    mgr._apply_fan_control(c, hp('off'), now=at(23, 40))
+    assert c.pub == [(JB_TOPIC + 'speed/set', '0')]       # off is always speed 0
+
+
+def test_fan_remote_night_speed_and_day_fallback():
+    mgr = make_day_night_mgr(speed=90, night_speed=60)
+    assert mgr._fan_remote_level(mgr.fans[0], time_lt(12)) == ('speed', 90)
+    assert mgr._fan_remote_level(mgr.fans[0], time_lt(3)) == ('speed', 60)
+    # no night value: the day value all day
+    mgr = make_day_night_mgr(preset='low')
+    assert mgr._fan_remote_level(mgr.fans[0], time_lt(3)) == ('preset', 'low')
+    # no room schedule: always the day value
+    mgr = make_day_night_mgr(room=None, speed=50, night_speed=20)
+    assert mgr._fan_remote_level(mgr.fans[0], time_lt(3)) == ('speed', 50)
+
+
+def time_lt(hour):
+    import time
+    return time.localtime(at(hour))
+
+
+def test_room_fan_chart_scales_each_fan_on_its_own():
+    """A room with a cooling plug and a heating board: the plug's 0/1 is scaled to
+    percent, the board's speed is already percent."""
+    mgr = make_day_night_mgr(preset='high')
+    mgr.fans.append({'type': 'zigbee', 'name': 'NZ2 Julians Lüfter', 'room': 'Julians'})
+    spec = mgr._room_fan_chart('Julians')
+    assert spec['scale'] == {'fan_control_1_fan_1_speed': 1.0,
+                             'nz2_julians_lufter': 100.0}
+    assert set(spec['entities']) == set(spec['scale'])

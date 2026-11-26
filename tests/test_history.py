@@ -265,3 +265,13 @@ def test_fan_levels_and_row():
     assert '>Fan<' in history.render_room_svg('Waschküche', data)
     data['fan'], data['fan_known'] = [], False
     assert '>Fan<' not in history.render_room_svg('Waschküche', data)
+
+
+def test_fan_levels_scale_per_entity():
+    class C(history.InfluxClient):
+        def _fetch(self, q):
+            if 'time<now()' in q:
+                return []
+            return [[100, 1]] if "'plug'" in q else [[200, 70]]
+    lv = C().fan_levels(['plug', 'board'], 1, 0, 500, {'plug': 100.0, 'board': 1.0})
+    assert lv == [(100, 200, 100.0), (200, 500, 70.0)]

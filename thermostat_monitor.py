@@ -42,7 +42,7 @@ import devices
 import sensors as sensors_mod
 from alerts import Alerter, make_issue
 
-__version__ = "3.3.13"
+__version__ = "3.4.0"
 
 DAY_MINUTES = 24 * 60
 
@@ -82,6 +82,15 @@ def current_setpoint(cfg_item, now_lt, mode, season_cfg):
         return cfg_item.get('cool_target', (season_cfg or {}).get('cool_target'))
     if mode == 'standby':
         return None
+    in_day = in_day_period(cfg_item, now_lt)
+    if in_day is None:
+        return None
+    return cfg_item['day_temperature'] if in_day else cfg_item['night_temperature']
+
+
+def in_day_period(cfg_item, now_lt):
+    """Whether a room's schedule is in its day period (day_hour .. night_hour)
+    at local time `now_lt`; None without a usable schedule."""
     cur = now_lt.tm_hour * 60 + now_lt.tm_min
     try:
         dh = time_to_minutes(cfg_item['day_hour'])
@@ -89,8 +98,7 @@ def current_setpoint(cfg_item, now_lt, mode, season_cfg):
     except Exception:
         return None
     day_span = (nh - dh) % DAY_MINUTES
-    in_day = ((cur - dh) % DAY_MINUTES) < day_span
-    return cfg_item['day_temperature'] if in_day else cfg_item['night_temperature']
+    return ((cur - dh) % DAY_MINUTES) < day_span
 
 
 class Manager:
@@ -193,6 +201,7 @@ class Manager:
         # Per fan (keyed by _fan_key): last applied plug state, and the room gate
         # (False once the fan's room has cooled to near its target).
         self._fan_on = {}
+        self._fan_level = {}        # fan-remote: last level sent while on
         self._fan_gate = {}
         # Status topic of each fan-remote board -> its device id (see on_message).
         self.fan_status_topics = {f"fan-control/{f['device']}/status": f['device']
@@ -1077,9 +1086,24 @@ class Manager:
         direction = self.last_mode or hp.get('state')
         return direction if direction in ('heating', 'cooling') else None
 
-    def _set_fan(self, client, fan, on, dry=False):
+    def _fan_remote_level(self, fan, now_lt):
+        """Level a fan-remote channel runs at while on: ('preset', id) or
+        ('speed', n). `preset`/`speed` apply by day; `night_preset`/`night_speed`
+        (optional) during the night period of the fan's room schedule
+        (day_hour..night_hour). A preset names one of the board's own chips
+        (quiet, low, medium, high, max), so its speed is set on the board."""
+        item = self.thermostats.get(fan.get('room')) if fan.get('room') else None
+        night = bool(item) and in_day_period(item, now_lt) is False
+        for prefix in (('night_', '') if night else ('',)):
+            if fan.get(prefix + 'preset'):
+                return ('preset', str(fan[prefix + 'preset']))
+            if fan.get(prefix + 'speed') is not None:
+                return ('speed', int(fan[prefix + 'speed']))
+        return ('speed', 40)
+
+    def _set_fan(self, client, fan, on, dry=False, level=None):
         """Switch one fan. Supports zigbee2mqtt and Tasmota plugs, and fan-remote
-        boards (one channel at a fixed speed)."""
+        boards (one channel at a preset or speed, see _fan_remote_level)."""
         ftype = (fan.get('type') or '').lower()
         state = "ON" if on else "OFF"
         if ftype == 'zigbee':
@@ -1097,8 +1121,10 @@ class Manager:
             dev = fan.get('device')
             if not dev:
                 return
-            topic = f"fan-control/{dev}/{fan.get('channel', 1)}/speed/set"
-            payload = str(fan.get('speed', 40) if on else 0)
+            kind, value = (level or ('speed', fan.get('speed', 40))) if on \
+                else ('speed', 0)
+            topic = f"fan-control/{dev}/{fan.get('channel', 1)}/{kind}/set"
+            payload = str(value)
         else:
             log.warning("fan-control: unknown fan type %r", fan.get('type'))
             return
@@ -1209,19 +1235,24 @@ class Manager:
             key = self._fan_key(fan)
             on = (want and self._fan_serves(fan, direction)
                   and self._fan_room_gate(fan, direction, now_lt))
+            board = (fan.get('type') or '').lower() == 'fan_remote'
+            level = self._fan_remote_level(fan, now_lt) if board and on else None
             last = self._fan_on.get(key)
             # None treated as off for a plug; a fan-remote board keeps its speed
-            # over a reboot, so it is told even then.
-            if on == bool(last) and (last is not None
-                                     or (fan.get('type') or '').lower() != 'fan_remote'):
+            # over a reboot, so it is told even then. A running board is told
+            # again when its level changes (day/night).
+            if on == bool(last) and (last is not None or not board) \
+                    and level == self._fan_level.get(key):
                 self._fan_on[key] = on
                 continue
             try:
-                self._set_fan(client, fan, on, dry=not act)
+                self._set_fan(client, fan, on, dry=not act, level=level)
             except Exception as e:
                 log.error("fan-control publish failed for %s: %s", fan, e)
             self._fan_on[key] = on
-            log.info("fan-control: %s %s%s", key, "ON" if on else "OFF",
+            self._fan_level[key] = level
+            log.info("fan-control: %s %s%s%s", key, "ON" if on else "OFF",
+                     f" ({level[0]} {level[1]})" if level else "",
                      "" if act else " (act:false)")
 
     def _free_cooling_state(self, mode, hp):
@@ -2115,19 +2146,19 @@ class Manager:
         """History entities of the room's radiator fans (all fans of the room are
         merged into one row): a plug's switch entity (0/1 -> OFF/100 %) or a
         fan-remote channel's speed entity (already 0-100 %). None without a fan."""
-        ents, scale = [], 1.0
+        scale = {}
         for fan in self.fans:
             if fan.get('room') != room:
                 continue
             ftype = (fan.get('type') or '').lower()
             if ftype == 'fan_remote':
                 dev = devices.slugify(fan.get('device') or '')
-                ents.append(f"{dev}_fan_{fan.get('channel', 1)}_speed")
+                scale[f"{dev}_fan_{fan.get('channel', 1)}_speed"] = 1.0
             else:
-                ents.append(devices.slugify(fan.get('name') or fan.get('topic') or ''))
-                scale = 100.0
-        ents = [e for e in ents if e]
-        return {'entities': ents, 'scale': scale} if ents else None
+                ent = devices.slugify(fan.get('name') or fan.get('topic') or '')
+                if ent:
+                    scale[ent] = 100.0
+        return {'entities': list(scale), 'scale': scale} if scale else None
 
     def _sensor_chart_spec(self, label):
         """Chart spec for a standalone temperature sensor: its own temperature line

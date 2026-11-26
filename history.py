@@ -255,18 +255,21 @@ class InfluxClient:
         """Radiator-fan level over the window as [(start, end, pct), ...] with only
         the running spans (pct > 0), each sample held until the next one. `scale`
         turns the entity value into percent: 100 for a plug's 0/1 switch state, 1 for
-        a fan-remote speed entity that already reports 0-100 %. Seeded like the other
-        step series; candidate entity ids are merged (see series_merged)."""
+        a fan-remote speed entity that already reports 0-100 % -- one number for
+        all candidates, or a dict per entity (a room with a plug and a board).
+        Seeded like the other step series; candidate entity ids are merged (see
+        series_merged)."""
         rows, seeds = [], []
         for ent in candidates or []:
+            k = scale.get(ent, 1.0) if isinstance(scale, dict) else scale
             e = self._esc(ent)
-            rows += [(int(t), v) for t, v in self._fetch(
+            rows += [(int(t), float(v) * k) for t, v in self._fetch(
                 f"SELECT value FROM /.*/ WHERE entity_id='{e}' "
                 f'AND time>now()-{int(hours)}h') if v is not None]
             sd = self._fetch(f"SELECT value FROM /.*/ WHERE entity_id='{e}' "
                              f'AND time<now()-{int(hours)}h ORDER BY time DESC LIMIT 1')
             if sd and sd[0][1] is not None:
-                seeds.append((int(sd[0][0]), sd[0][1]))
+                seeds.append((int(sd[0][0]), float(sd[0][1]) * k))
         if seeds:
             seeds.sort()
             if t_start - seeds[-1][0] <= SEED_MAX_AGE:
@@ -276,7 +279,7 @@ class InfluxClient:
         for i, (ts, v) in enumerate(rows):
             a = max(ts, t_start)
             b = rows[i + 1][0] if i + 1 < len(rows) else t_end
-            pct = max(0.0, min(100.0, float(v) * scale))
+            pct = max(0.0, min(100.0, v))
             if pct > 0 and b > a:
                 out.append((a, b, pct))
         return out

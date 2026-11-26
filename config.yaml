@@ -249,6 +249,9 @@ fan_control:
     # Waschküche + Flur are one long room through the house with one radiator. Above speed 40
     # the fan is clearly audible. One line per connected fan -> fan-control/<device>/<channel>/speed/set
     - { type: fan_remote, name: "Waschküche Lüfter 1", device: "fan-control-3", channel: 1, speed: 40, room: "Waschküche", heating: true, cooling: false }
+    # Julians (2026-11-26): one fan on fan-control-1 channel 1, heating help. By the room's
+    # schedule: day (06:00-23:00) board preset `high` (90 %), night `medium` (70 %).
+    - { type: fan_remote, name: "Julians Lüfter 1", device: "fan-control-1", channel: 1, preset: high, night_preset: medium, room: "Julians", heating: true, cooling: false }
 
 # --- Free-cooling reminder: mail "open windows" when outside air < warmest room ---
 free_cooling:
