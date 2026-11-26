@@ -242,7 +242,8 @@ fan_control:
     - { type: tasmota, topic: "nous3", power: POWER, room: "Schlafzimmer" }  # Nous A1T plug -> cmnd/nous3/POWER - Schlafzimmer
     - { type: tasmota, topic: "nous4", power: POWER, room: "Bad OG" }  # Nous A1T plug -> cmnd/nous4/POWER - Bad OG
     - { type: zigbee, name: "Wohnzimmer Fan Plug", room: "Wohnzimmer" }   # -> zigbee2mqtt/<name>/set {"state":ON|OFF}
-    - { type: zigbee, name: "NZ1 Esszimmer Lüfter", room: "Esszimmer" }   # -> zigbee2mqtt/<name>/set {"state":ON|OFF}
+    # NZ1 Esszimmer Lüfter (Nous A7Z 0xa4c13890dea0775d) renamed 2026-11-26 to "Wohnzimmer Fan Plug" (line above);
+    # the old Wohnzimmer TS011F is now "Wohnzimmer Fan Plug alt" (unreachable since 16.11.). Esszimmer has no fan plug.
     - { type: zigbee, name: "NZ2 Julians Lüfter", room: "Julians" }   # -> zigbee2mqtt/<name>/set {"state":ON|OFF}
     - { type: zigbee, name: "NZ3 Dusche", room: "Dusche" }   # -> zigbee2mqtt/<name>/set {"state":ON|OFF}
     - { type: zigbee, name: "Z2 Arbeitszimmer Fan Plug", room: "Arbeitszimmer" }   # -> zigbee2mqtt/<name>/set {"state":ON|OFF}
