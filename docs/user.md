@@ -251,3 +251,24 @@ flagged `standby_not_off` in the daily report.
 > both. Standby is therefore decided entirely by this software from the outdoor
 > temperature; it switches the room valves off rather than changing anything on
 > the pump. Warm water is never interrupted.
+
+## Evaluating a heat-pump setting change
+
+`curve_eval.py` compares two periods from Home Assistant's InfluxDB: flow,
+return, spread, compressor, heat and electricity for heating, COP, hot water,
+and per room the reference temperature minus target over the room's day hours.
+Window/door openings plus 3 h afterwards are left out, so airing does not
+count as a curve shortage. It reads rooms, sensors and the InfluxDB url from
+`config.yaml`; run it from the repo with the venv:
+
+```bash
+venv/bin/python curve_eval.py --before 2026-11-23 2026-11-26 --after 2026-11-27 now \
+    --rooms Wohnzimmer Esszimmer Julians --mask-with Wohnzimmer=Esszimmer \
+    --target Julians=22.5 --target Esszimmer=21 --offset 'Julians=-3<2026-11-26T19:59'
+```
+
+`--mask-with` also masks a room with another room's windows (open plan),
+`--target` replaces the TRV setpoint with a fixed value (manual override in the
+period), `--offset` corrects readings before a sensor calibration. Results go
+into the *Ergebnis* column of the change's row in the wiki
+(HeatPumpControl/Einstellprotokoll).

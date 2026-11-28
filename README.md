@@ -214,6 +214,7 @@ thermostat_scheduler.py            # Schedule publisher / manual reset (on-deman
 thermostat_monitor.py              # Manager daemon (runs as service)
 common.py                          # Shared helpers
 heatpump.py cooling.py health.py sensors.py alerts.py   # Manager logic modules
+curve_eval.py                      # Before/after evaluation of a heat-pump setting change
 tests/                             # pytest unit tests
 docs/                              # spec / user / admin / test docs
 install.sh                         # Automated installer
