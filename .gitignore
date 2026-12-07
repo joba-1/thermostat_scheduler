@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 venv/
 .pytest_cache/
+
+# local Claude Code settings
+.claude/settings*.json
